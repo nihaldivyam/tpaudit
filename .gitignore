@@ -1,0 +1,6 @@
+# compiled binary
+/tpaudit
+
+# captured audit output
+*.jsonl
+*.err
