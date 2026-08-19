@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -26,6 +27,11 @@ import (
 // we page at this size and stop once -limit events have been emitted.
 const maxPageSize = 1000
 
+// version is overridden at build time:
+//
+//	go build -ldflags "-X main.version=$(git describe --tags)"
+var version = "dev"
+
 func main() {
 	log := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 
@@ -36,13 +42,19 @@ func main() {
 	search := flag.String("search", "", "server-side free-text filter; matches events containing ANY of the words, so prefer filtering the JSON locally")
 	proxy := flag.String("proxy", os.Getenv("TELEPORT_PROXY"), "Teleport proxy address, e.g. teleport.example.com:443 (defaults to $TELEPORT_PROXY, then the active tsh profile)")
 	order := flag.String("order", "asc", "sort by event time: asc or desc")
+	showVersion := flag.Bool("version", false, "print version and exit")
 
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "tpaudit - search the Teleport audit log\n\nUsage:\n  tpaudit -from <RFC3339> -to <RFC3339> [flags]\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "tpaudit %s - search the Teleport audit log\n\nUsage:\n  tpaudit -from <RFC3339> -to <RFC3339> [flags]\n\nFlags:\n", buildVersion())
 		flag.PrintDefaults()
 		fmt.Fprintf(os.Stderr, "\nRequires a current login (`tsh login --proxy=...`).\nEvents are written to stdout as newline-delimited JSON; the summary goes to stderr.\n")
 	}
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("tpaudit %s\n", buildVersion())
+		return
+	}
 
 	if *from == "" || *to == "" {
 		flag.Usage()
@@ -126,4 +138,16 @@ func main() {
 		startKey = next
 	}
 	log("total events: %d", total)
+}
+
+// buildVersion reports the ldflags-injected version, falling back to the
+// module version recorded by `go install`.
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
 }

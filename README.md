@@ -1,121 +1,116 @@
 # tpaudit
 
-Search the [Teleport](https://goteleport.com/) audit log from the command line. Emits newline-delimited JSON, so you can pipe it into `jq`, `python3`, or anything else.
+A small Go program that searches the Teleport audit log and writes matching events to stdout as newline-delimited JSON.
 
-## Why
+```
+$ tpaudit -from 2026-01-15T00:00:00Z -to 2026-01-16T00:00:00Z -kinds exec 2>/dev/null \
+    | jq -r '[.time, .user, .kubernetes_pod_name, .command] | @tsv'
+2026-01-15T10:06:09Z  alice  api-mongo-0    cat /data/db/.bash_history
+2026-01-15T11:22:03Z  bob    api-worker-2   ps aux
+```
 
-Teleport records every SSH session, `kubectl exec`, database connection and certificate issuance in its audit log — but the bundled CLIs make it awkward to *query*:
+## Why this exists
 
-- `tsh recordings ls` and `tctl recordings ls` list **session recordings**, and under the default `access` role they return only sessions **you participated in**. Investigating what somebody else did returns an empty table, which reads exactly like "nothing happened".
-- `tctl` has **no general audit-event search** command at all. (`tctl audit query` is the Enterprise Access Monitoring feature, backed by Athena — a different thing entirely.)
-- The web UI can search the log, but you cannot pipe a browser into `jq`.
+Teleport records every session, exec, database connection and certificate it issues. Getting at those records from a terminal is harder than it should be.
 
-`tpaudit` calls the same `SearchEvents` RPC the web UI's Audit Log page uses, reusing the certificates `tsh login` already wrote to `~/.tsh`.
+`tsh recordings ls` and `tctl recordings ls` list session *recordings*, and under the stock `access` role they only return sessions you were part of. If you are looking into what a colleague did, you get an empty table, which looks identical to nothing having happened. `tctl` has no audit search command; `tctl audit query` is the Enterprise Access Monitoring feature and needs Athena behind it. That leaves the web UI, which you can't pipe into `jq`.
+
+tpaudit calls `SearchEvents`, the same RPC the web UI's audit log page uses, with the certificates `tsh login` already put in `~/.tsh`.
 
 ## Install
 
-```bash
+```
 go install github.com/nihaldivyam/tpaudit@latest
 ```
 
-Or build from source:
+or
 
-```bash
+```
 git clone https://github.com/nihaldivyam/tpaudit
 cd tpaudit
-go build -o tpaudit .
+go build -ldflags "-X main.version=$(git describe --tags)" -o tpaudit .
 ```
 
-Requires Go 1.26.5 or newer — that is the floor set by the Teleport API module. If your `go` is older but at least 1.21, the toolchain will fetch the right version automatically.
+Needs Go 1.26.5, which is the floor the Teleport API module sets. Older toolchains from 1.21 on will download it for you.
 
-## Usage
+## Use
 
-Log in first — `tpaudit` has no credentials of its own:
+Log in first. tpaudit has no credentials of its own.
 
-```bash
+```
 tsh login --proxy=teleport.example.com:443
-```
-
-Then:
-
-```bash
 tpaudit -from 2026-01-15T00:00:00Z -to 2026-01-16T00:00:00Z -kinds exec
 ```
 
-```
-{"event":"exec","time":"2026-01-15T10:06:09.431Z","user":"alice","command":"cat /etc/passwd", ...}
-{"event":"exec","time":"2026-01-15T11:22:03.117Z","user":"bob","command":"ps aux", ...}
-total events: 2
-```
-
-Events go to **stdout**; the `total events` summary goes to **stderr**, so add `2>/dev/null` when piping.
+Events go to stdout, the `total events: N` summary to stderr. Redirect stderr when piping.
 
 ### Flags
 
-| Flag | Description |
-|---|---|
-| `-from` | Start of range, RFC3339 UTC. **Required.** |
-| `-to` | End of range, RFC3339 UTC. **Required.** |
-| `-kinds` | Comma-separated event types. Empty means all. |
-| `-limit` | Max events to emit in total. Default 1000. |
-| `-order` | `asc` (default) or `desc`, by event time. |
-| `-search` | Server-side free-text filter. See the caveat below. |
-| `-proxy` | Proxy address. Defaults to `$TELEPORT_PROXY`, then your active `tsh` profile. |
-
-Common event types: `exec`, `session.start`, `session.end`, `kube.request`, `cert.create`, `user.login`, `db.session.start`, `port`, `scp`.
-
-## Examples
-
-**Who ran a particular command inside a Kubernetes pod?**
-
-```bash
-tpaudit -from 2026-01-15T00:00:00Z -to 2026-01-16T00:00:00Z -kinds exec -limit 50000 2>/dev/null \
-| jq -r 'select(.command | test("\\.bash_history"))
-         | [.time, .user, .kubernetes_cluster, .kubernetes_pod_name, .command] | @tsv'
+```
+-from    start of range, RFC3339 UTC (required)
+-to      end of range, RFC3339 UTC (required)
+-kinds   comma-separated event types; empty means all
+-limit   maximum events to emit (default 1000)
+-order   asc or desc by event time (default asc)
+-search  server-side free-text filter
+-proxy   proxy address; falls back to $TELEPORT_PROXY, then your tsh profile
+-version print version and exit
 ```
 
-**Every `exec` in a day, as a readable table:**
+Types you'll want most: `exec`, `session.start`, `session.end`, `kube.request`, `cert.create`, `user.login`, `db.session.start`, `scp`.
 
-```bash
+## Recipes
+
+Find who ran a given command in a pod:
+
+```
 tpaudit -from 2026-01-15T00:00:00Z -to 2026-01-16T00:00:00Z -kinds exec -limit 50000 2>/dev/null \
-| jq -r '[.time, .user, .kubernetes_cluster, .kubernetes_pod_name, .command] | @tsv' \
-| column -t -s$'\t'
+  | jq -r 'select(.command | test("\\.bash_history"))
+           | [.time, .user, .kubernetes_cluster, .kubernetes_pod_name, .command] | @tsv'
 ```
 
-**Count events by type, to see what a window contains:**
+A day of execs as a table:
 
-```bash
+```
+tpaudit -from 2026-01-15T00:00:00Z -to 2026-01-16T00:00:00Z -kinds exec -limit 50000 2>/dev/null \
+  | jq -r '[.time, .user, .kubernetes_cluster, .kubernetes_pod_name, .command] | @tsv' \
+  | column -t -s$'\t'
+```
+
+See what a window actually contains before you start filtering:
+
+```
 tpaudit -from 2026-01-15T09:00:00Z -to 2026-01-15T10:00:00Z -limit 50000 2>/dev/null \
-| jq -r .event | sort | uniq -c | sort -rn
+  | jq -r .event | sort | uniq -c | sort -rn
 ```
 
-**Logins from outside an expected network:**
+Logins from outside the office range:
 
-```bash
+```
 tpaudit -from 2026-01-01T00:00:00Z -to 2026-02-01T00:00:00Z -kinds user.login -limit 50000 2>/dev/null \
-| jq -r 'select(."addr.remote" | startswith("10.") | not) | [.time, .user, ."addr.remote"] | @tsv'
+  | jq -r 'select(."addr.remote" | startswith("10.") | not) | [.time, .user, ."addr.remote"] | @tsv'
 ```
 
-**Full record for one event, pretty-printed** — useful for an incident write-up, since it carries the cluster labels, session ID, source address and the roles in effect:
+One event in full. Worth doing for anything you intend to quote in a write-up, since the record carries the cluster labels, session ID, source address and the roles that were in effect:
 
-```bash
+```
 tpaudit -from 2026-01-15T10:06:00Z -to 2026-01-15T10:07:00Z -kinds exec 2>/dev/null \
-| python3 -m json.tool --json-lines
+  | python3 -m json.tool --json-lines
 ```
 
-## Notes and gotchas
+## Things that will catch you out
 
-**`-search` is a trap.** The server-side filter matches events containing *any* of the supplied words, not the phrase. Searching for a pod name like `web-app-mongo-0` also returns events matching `web`, `app` or `mongo`. Pull a superset and filter locally with `jq` instead.
+`-search` matches any of the words you give it, not the phrase. Search for a pod named `api-mongo-0` and you also get everything matching `api` or `mongo`. It is useful for cutting a huge range down to something manageable and useless for precision. Filter locally instead.
 
-**Timestamps are UTC.** `-from` and `-to` must be RFC3339 with a `Z`. If your alert is in local time, convert first — an alert at 12:06 CEST is `10:06:00Z`.
+`-from` and `-to` are UTC and want the trailing `Z`. Convert before you query: an alert stamped 12:06 CEST is `10:06:00Z`.
 
-**Paging is automatic.** The auth server rejects a per-request limit above 1000 outright rather than clamping it, so `tpaudit` pages internally at 1000 and stops once `-limit` events have been emitted. Set `-limit` as high as you need.
+The auth server refuses a per-request limit over 1000 instead of clamping it, so tpaudit pages at 1000 internally and stops when it has emitted `-limit` events. Set `-limit` to whatever you need.
 
-**Pod names repeat across clusters.** A QA and a production cluster commonly run identically-named pods. Always read `kubernetes_cluster` and `kubernetes_labels` off the event rather than assuming which cluster an alert came from.
+Pod names repeat across clusters. QA and production will happily both run `api-mongo-0`, and an alert that only carries a pod name tells you nothing about which one it was. Read `kubernetes_cluster` and `kubernetes_labels` off the event.
 
 ## Permissions
 
-You need `list` and `read` on the `event` resource. Teleport's preset `access` role includes this:
+You need `list` and `read` on `event`. The preset `access` role has it:
 
 ```yaml
 spec:
@@ -125,8 +120,8 @@ spec:
         verbs: [list, read]
 ```
 
-Check what you have with `tctl get role/<name> --format=yaml`. Note that session-recording access is governed separately and is typically scoped to sessions you took part in — which is why `tsh recordings ls` can come back empty while `tpaudit` still finds the events.
+Check yours with `tctl get role/<name> --format=yaml`. Session recording access is a separate rule and is usually scoped to sessions you took part in, which is why `tsh recordings ls` can come up empty while tpaudit still finds the events.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT.
